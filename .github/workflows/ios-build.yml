@@ -77,47 +77,36 @@ jobs:
       # Mode A: Unsigned .ipa (No Apple Developer account required)
       # Install on iPhone via Sideloadly or AltStore
       # -----------------------------------------------------------------------
-      - name: Build frontend (unsigned mode)
-        if: env.BUILD_MODE == 'unsigned'
-        run: pnpm build
-
-      - name: Build unsigned iOS archive & package IPA
+      - name: Build unsigned iOS app & package IPA
         if: env.BUILD_MODE == 'unsigned'
         run: |
-          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -n 1)
-          if [ -z "$XCODEPROJ" ]; then
-            echo "Error: Could not find .xcodeproj under src-tauri/gen/apple"
-            exit 1
+          HELP_OUT=$(pnpm tauri ios build --help 2>&1 || true)
+          BUILD_FLAGS="--ci"
+          if echo "$HELP_OUT" | grep -q -- "--no-sign"; then
+            BUILD_FLAGS="$BUILD_FLAGS --no-sign"
+          fi
+          if echo "$HELP_OUT" | grep -q -- "--archive-only"; then
+            BUILD_FLAGS="$BUILD_FLAGS --archive-only"
           fi
 
-          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{flag=1; next} flag && /_iOS/{gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
-          if [ -z "$SCHEME" ]; then
-            echo "Error: Could not determine *_iOS scheme from $XCODEPROJ"
-            exit 1
+          echo "Running: pnpm tauri ios build $BUILD_FLAGS"
+          pnpm tauri ios build $BUILD_FLAGS
+
+          IPA_FOUND=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1 || true)
+          if [ -n "$IPA_FOUND" ]; then
+            cp "$IPA_FOUND" "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa"
+          else
+            APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -type d | head -n 1 || true)
+            if [ -z "$APP_PATH" ]; then
+              echo "Error: Neither .ipa nor .app bundle found under src-tauri/gen/apple/build"
+              find src-tauri/gen/apple/build -maxdepth 4 || true
+              exit 1
+            fi
+            mkdir -p "$RUNNER_TEMP/ipa/Payload"
+            cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+            (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa" Payload)
           fi
 
-          echo "Archiving project=$XCODEPROJ scheme=$SCHEME"
-          xcodebuild archive \
-            -project "$XCODEPROJ" \
-            -scheme "$SCHEME" \
-            -sdk iphoneos \
-            -configuration release \
-            -destination "generic/platform=iOS" \
-            -archivePath "$RUNNER_TEMP/NutriScan.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
-
-          APP_PATH=$(find "$RUNNER_TEMP/NutriScan.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: .app bundle not found in archive"
-            exit 1
-          fi
-
-          mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
-          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa" Payload)
           ls -lh "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa"
 
       - name: Upload unsigned IPA artifact
