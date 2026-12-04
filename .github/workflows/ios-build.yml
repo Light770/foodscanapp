@@ -1,0 +1,215 @@
+name: Build iOS App (Tauri v2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode (unsigned for Sideloadly/AltStore, or signed for TestFlight)'
+        required: true
+        default: 'unsigned'
+        type: choice
+        options:
+          - unsigned
+          - testflight
+  push:
+    tags:
+      - 'v*'
+    # Uncomment below to also build on every push to main (consumes macOS runner minutes):
+    # branches:
+    #   - main
+
+jobs:
+  build-ios:
+    name: Build iOS (${{ inputs.build_mode || 'unsigned' }})
+    runs-on: macos-latest
+
+    env:
+      BUILD_MODE: ${{ inputs.build_mode || 'unsigned' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install
+          fi
+
+      - name: Initialize Tauri iOS project
+        run: pnpm tauri ios init --ci
+
+      - name: Configure iOS camera permission in Info.plist
+        run: |
+          INFO_PLIST=$(find src-tauri/gen/apple -maxdepth 2 -name "Info.plist" -path "*_iOS/*" | head -n 1)
+          if [ -z "$INFO_PLIST" ]; then
+            echo "Error: Could not find iOS Info.plist under src-tauri/gen/apple"
+            exit 1
+          fi
+          echo "Updating $INFO_PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$INFO_PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string NutriScan uses the camera to scan food product barcodes." "$INFO_PLIST"
+
+      # -----------------------------------------------------------------------
+      # Mode A: Unsigned .ipa (No Apple Developer account required)
+      # Install on iPhone via Sideloadly or AltStore
+      # -----------------------------------------------------------------------
+      - name: Build frontend (unsigned mode)
+        if: env.BUILD_MODE == 'unsigned'
+        run: pnpm build
+
+      - name: Build unsigned iOS archive & package IPA
+        if: env.BUILD_MODE == 'unsigned'
+        run: |
+          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -n 1)
+          if [ -z "$XCODEPROJ" ]; then
+            echo "Error: Could not find .xcodeproj under src-tauri/gen/apple"
+            exit 1
+          fi
+
+          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{flag=1; next} flag && /_iOS/{gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          if [ -z "$SCHEME" ]; then
+            echo "Error: Could not determine *_iOS scheme from $XCODEPROJ"
+            exit 1
+          fi
+
+          echo "Archiving project=$XCODEPROJ scheme=$SCHEME"
+          xcodebuild archive \
+            -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/NutriScan.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          APP_PATH=$(find "$RUNNER_TEMP/NutriScan.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: .app bundle not found in archive"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/NutriScan-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        if: env.BUILD_MODE == 'unsigned'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NutriScan-unsigned-ipa
+          path: NutriScan-unsigned.ipa
+
+      # -----------------------------------------------------------------------
+      # Mode B: Signed .ipa + TestFlight (Requires Apple Developer secrets)
+      # -----------------------------------------------------------------------
+      - name: Validate Apple Developer secrets
+        if: env.BUILD_MODE == 'testflight'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+        run: |
+          for var in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64 APPLE_DEVELOPMENT_TEAM; do
+            if [ -z "${!var}" ]; then
+              echo "Error: Missing required GitHub secret: $var"
+              exit 1
+            fi
+          done
+
+      - name: Import Apple distribution certificate and provisioning profile
+        if: env.BUILD_MODE == 'testflight'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="temp-ci-keychain-password"
+          CERT_PATH="$RUNNER_TEMP/dist_cert.p12"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID=$(security cms -D -i "$PROFILE_PATH" | /usr/libexec/PlistBuddy -c "Print :UUID" /dev/stdin)
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+      - name: Build signed iOS IPA (Tauri)
+        if: env.BUILD_MODE == 'testflight'
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+        run: pnpm tauri ios build --ci --export-method app-store-connect
+
+      - name: Upload signed IPA artifact
+        if: env.BUILD_MODE == 'testflight'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NutriScan-signed-ipa
+          path: src-tauri/gen/apple/build/arm64/*.ipa
+
+      - name: Upload to TestFlight (optional, when App Store Connect API secrets are set)
+        if: env.BUILD_MODE == 'testflight' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' && secrets.APPLE_API_KEY_P8_BASE64 != ''
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          IPA_PATH=$(find src-tauri/gen/apple/build/arm64 -maxdepth 1 -name "*.ipa" | head -n 1)
+          if [ -z "$IPA_PATH" ]; then
+            echo "Error: Signed .ipa not found"
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY_ID}.p8"
+
+          xcrun altool --upload-app \
+            -f "$IPA_PATH" \
+            -t ios \
+            --apiKey "$APPLE_API_KEY_ID" \
+            --apiIssuer "$APPLE_API_ISSUER_ID"
+
+      - name: Clean up temporary signing files
+        if: always() && env.BUILD_MODE == 'testflight'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/dist_cert.p12" "$RUNNER_TEMP/profile.mobileprovision"
+          rm -rf "$HOME/.appstoreconnect/private_keys"
+

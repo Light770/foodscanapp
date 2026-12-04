@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NutriScan — Open Food Facts Scanner</title>
+  
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#ecfdf5',
+              100: '#d1fae5',
+              500: '#10b981',
+              600: '#059669',
+              700: '#047857',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- html5-qrcode Library -->
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+  <style>
+    /* Custom animations for scanner viewfinder and smooth transitions */
+    @keyframes scanLaser {
+      0%, 100% {
+        top: 12%;
+        opacity: 0.85;
+      }
+      50% {
+        top: 86%;
+        opacity: 1;
+      }
+    }
+
+    .scanner-laser {
+      position: absolute;
+      left: 8%;
+      right: 8%;
+      height: 2.5px;
+      background: linear-gradient(90deg, transparent, #10b981, #34d399, #10b981, transparent);
+      box-shadow: 0 0 12px 2px rgba(16, 185, 129, 0.75);
+      border-radius: 9999px;
+      animation: scanLaser 2.4s ease-in-out infinite;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    /* Hide default html5-qrcode video border artifacts and force cover fit */
+    #reader video {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover !important;
+      border-radius: 1rem;
+    }
+
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans antialiased selection:bg-emerald-100 selection:text-emerald-900 pb-16">
+
+  <!-- Top App Bar -->
+  <header class="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+    <div class="max-w-lg mx-auto px-4 h-14 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-sm shadow-emerald-500/20">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2M7 12h10" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base font-bold tracking-tight text-slate-900 leading-none">NutriScan</h1>
+          <p class="text-[11px] font-medium text-slate-500 mt-0.5">Open Food Facts Explorer</p>
+        </div>
+      </div>
+
+      <!-- Sound Toggle & Quick Info -->
+      <div class="flex items-center gap-2">
+        <button id="soundToggleBtn" type="button" title="Toggle Scan Beep"
+          class="p-2 rounded-xl text-slate-600 hover:bg-slate-100 active:scale-95 transition flex items-center gap-1.5 text-xs font-medium border border-slate-200/80 bg-white">
+          <svg id="soundOnIcon" class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+          </svg>
+          <svg id="soundOffIcon" class="w-4 h-4 text-slate-400 hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+          </svg>
+          <span class="hidden sm:inline">Beep</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="max-w-lg mx-auto px-4 pt-4 space-y-5">
+
+    <!-- Toast / Notification Banner (Non-blocking alternative to alert()) -->
+    <div id="toastBanner" class="hidden transform transition-all duration-300 rounded-2xl p-3.5 text-sm font-medium flex items-start gap-3 shadow-sm border">
+      <div id="toastIcon" class="shrink-0 mt-0.5"></div>
+      <div id="toastMessage" class="flex-1 leading-snug"></div>
+      <button type="button" onclick="hideToast()" class="shrink-0 text-current opacity-60 hover:opacity-100 p-0.5">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Scanner Card -->
+    <section class="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden">
+      <!-- Camera Viewport Wrapper -->
+      <div class="relative w-full aspect-[4/3] sm:aspect-[16/10] bg-slate-900 overflow-hidden">
+        <!-- html5-qrcode mount container -->
+        <div id="reader" class="w-full h-full"></div>
+
+        <!-- Idle / Camera Off Placeholder Overlay -->
+        <div id="cameraPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center text-center p-6 bg-gradient-to-b from-slate-800 to-slate-900 text-white z-10">
+          <div class="w-14 h-14 rounded-2xl bg-white/10 backdrop-blur-sm flex items-center justify-center mb-3 border border-white/15">
+            <svg class="w-7 h-7 text-emerald-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </div>
+          <p class="text-sm font-semibold text-white">Ready to Scan Barcode</p>
+          <p class="text-xs text-slate-300 mt-1 max-w-[240px]">Tap "Start Camera" below to scan EAN-13, EAN-8, or UPC food labels.</p>
+        </div>
+
+        <!-- Active Viewfinder Frame Overlay -->
+        <div id="viewfinderOverlay" class="hidden absolute inset-0 pointer-events-none z-20 flex flex-col items-center justify-center">
+          <!-- Semi-transparent vignette frame -->
+          <div class="relative w-64 h-40 sm:w-72 sm:h-44 rounded-2xl shadow-[0_0_0_9999px_rgba(15,23,42,0.48)]">
+            <!-- Corner Brackets -->
+            <span class="absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 border-emerald-400 rounded-tl-xl"></span>
+            <span class="absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 border-emerald-400 rounded-tr-xl"></span>
+            <span class="absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 border-emerald-400 rounded-bl-xl"></span>
+            <span class="absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 border-emerald-400 rounded-br-xl"></span>
+            <!-- Animated Laser Line -->
+            <div class="scanner-laser"></div>
+          </div>
+          <span class="mt-4 px-3 py-1 rounded-full bg-slate-900/75 text-white text-[11px] font-medium backdrop-blur-sm border border-white/10">
+            Align barcode inside the frame
+          </span>
+        </div>
+
+        <!-- Floating Flashlight / Torch Button (Visible only when camera is active & torch supported) -->
+        <button id="torchBtn" type="button" aria-label="Toggle Flashlight"
+          class="hidden absolute top-3 right-3 z-30 p-2.5 rounded-full bg-slate-900/70 text-white hover:bg-slate-900 backdrop-blur-md border border-white/15 active:scale-95 transition shadow-lg">
+          <svg id="torchIcon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Camera Controls & Manual Input -->
+      <div class="p-4 space-y-3.5">
+        <!-- Primary Camera Toggle Button -->
+        <div class="flex gap-2">
+          <button id="toggleCameraBtn" type="button"
+            class="flex-1 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-semibold text-sm shadow-sm shadow-emerald-600/20 transition flex items-center justify-center gap-2">
+            <svg id="camBtnIcon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <span id="camBtnText">Start Camera Scanner</span>
+          </button>
+        </div>
+
+        <!-- Divider -->
+        <div class="relative flex items-center py-0.5">
+          <div class="flex-grow border-t border-slate-200"></div>
+          <span class="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Or enter barcode</span>
+          <div class="flex-grow border-t border-slate-200"></div>
+        </div>
+
+        <!-- Manual Barcode Input Form -->
+        <form id="manualForm" class="flex gap-2">
+          <div class="relative flex-1">
+            <input id="barcodeInput" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="e.g. 3017620422003"
+              class="w-full pl-3.5 pr-9 py-2.5 rounded-xl bg-slate-100 border border-slate-200/90 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition" />
+            <button type="button" id="clearInputBtn" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <button type="submit"
+            class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white text-sm font-semibold transition shrink-0">
+            Lookup
+          </button>
+        </form>
+
+        <!-- Sample Barcodes Chips -->
+        <div class="pt-0.5">
+          <p class="text-[11px] font-medium text-slate-500 mb-2">Try a sample product:</p>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-barcode="3017620422003"
+              class="sample-chip px-3 py-1.5 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 border border-slate-200/80 text-xs font-medium text-slate-700 transition active:scale-95">
+              🍫 Nutella
+            </button>
+            <button type="button" data-barcode="5449000000996"
+              class="sample-chip px-3 py-1.5 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 border border-slate-200/80 text-xs font-medium text-slate-700 transition active:scale-95">
+              🥤 Coca-Cola
+            </button>
+            <button type="button" data-barcode="8076800195057"
+              class="sample-chip px-3 py-1.5 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 border border-slate-200/80 text-xs font-medium text-slate-700 transition active:scale-95">
+              🍝 Barilla Pasta
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Loading Spinner State -->
+    <section id="loadingSection" class="hidden bg-white rounded-3xl p-8 shadow-sm border border-slate-200/80 flex flex-col items-center justify-center text-center">
+      <div class="w-11 h-11 rounded-full border-4 border-emerald-100 border-t-emerald-600 animate-spin mb-3"></div>
+      <p class="text-sm font-semibold text-slate-800">Fetching product data...</p>
+      <p id="loadingBarcodeLabel" class="text-xs text-slate-500 font-mono mt-1"></p>
+    </section>
+
+    <!-- Product Result Section -->
+    <section id="productSection" class="hidden space-y-4">
+      
+      <!-- 1. Product Header Card -->
+      <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+        <div class="flex gap-4 items-start">
+          <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-slate-100 border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center p-1.5">
+            <img id="prodImage" src="" alt="Product Image"
+              onerror="this.onerror=null; this.src='https://placehold.co/200x200/f1f5f9/64748b?text=No+Image';"
+              class="w-full h-full object-contain rounded-xl" />
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span id="prodBrand" class="text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md truncate max-w-full">
+                Brand
+              </span>
+              <span id="prodQuantity" class="text-xs font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                400g
+              </span>
+            </div>
+            <h2 id="prodName" class="text-lg font-bold text-slate-900 leading-snug mt-1.5 break-words">
+              Product Name
+            </h2>
+            <div class="mt-2 flex items-center gap-1.5 text-xs text-slate-500 font-mono">
+              <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h1v12H4zm3 0h2v12H7zm4 0h1v12h-1zm3 0h2v12h-2zm4 0h2v12h-2z" />
+              </svg>
+              <span id="prodBarcode">0000000000000</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Score Badges Grid: Nutri-Score, NOVA, Eco-Score -->
+        <div class="grid grid-cols-3 gap-2.5 mt-5 pt-4 border-t border-slate-100">
+          <!-- Nutri-Score -->
+          <div id="nutriScoreCard" class="rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider opacity-80">Nutri-Score</span>
+            <div id="nutriScoreBadge" class="my-1 text-xl font-extrabold uppercase tracking-tight">?</div>
+            <span id="nutriScoreLabel" class="text-[10px] font-medium leading-tight opacity-90">Unknown</span>
+          </div>
+
+          <!-- NOVA Group -->
+          <div id="novaCard" class="rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider opacity-80">NOVA Group</span>
+            <div id="novaBadge" class="my-1 text-xl font-extrabold">?</div>
+            <span id="novaLabel" class="text-[10px] font-medium leading-tight opacity-90">Unknown</span>
+          </div>
+
+          <!-- Eco-Score -->
+          <div id="ecoScoreCard" class="rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider opacity-80">Eco-Score</span>
+            <div id="ecoScoreBadge" class="my-1 text-xl font-extrabold uppercase tracking-tight">?</div>
+            <span id="ecoScoreLabel" class="text-[10px] font-medium leading-tight opacity-90">Unknown</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Nutrition Facts Card -->
+      <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Nutrition Facts</h3>
+            <p class="text-xs text-slate-500">Typical values per 100g / 100ml</p>
+          </div>
+          <!-- Traffic Light Legend -->
+          <div class="flex items-center gap-2 text-[10px] font-semibold text-slate-500">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Low</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Med</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>High</span>
+          </div>
+        </div>
+
+        <div id="nutritionList" class="divide-y divide-slate-100">
+          <!-- Dynamically populated rows -->
+        </div>
+      </div>
+
+      <!-- 3. Ingredients & Allergens Card -->
+      <div class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-4">
+        <!-- Allergens -->
+        <div>
+          <h3 class="text-sm font-bold text-slate-900 flex items-center gap-1.5 mb-2">
+            <svg class="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+            Allergens
+          </h3>
+          <div id="allergensContainer" class="flex flex-wrap gap-1.5">
+            <!-- Dynamically populated allergen tags -->
+          </div>
+        </div>
+
+        <!-- Ingredients List -->
+        <div class="pt-3 border-t border-slate-100">
+          <h3 class="text-sm font-bold text-slate-900 mb-1.5">Ingredients</h3>
+          <p id="ingredientsText" class="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            No ingredients listed.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recent Scan History Section -->
+    <section id="historySection" class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+      <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center gap-2">
+          <h3 class="text-sm font-bold text-slate-900">Recent Scans</h3>
+          <span id="historyCount" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">0</span>
+        </div>
+        <button id="clearHistoryBtn" type="button" class="text-xs font-semibold text-rose-600 hover:text-rose-700 hidden">
+          Clear
+        </button>
+      </div>
+
+      <div id="historyList" class="space-y-2">
+        <p class="text-xs text-slate-400 text-center py-4">Your scanned products will appear here.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    /**
+     * NutriScan - Mobile-First Open Food Facts Barcode Scanner
+     * Handles live camera barcode scanning via html5-qrcode, flashlight controls,
+     * Web Audio feedback, Open Food Facts API v2 querying, and localStorage history.
+     */
+
+    // --- State Management ---
+    const STATE = {
+      html5QrCode: null,
+      isScanning: false,
+      isTorchOn: false,
+      soundEnabled: true,
+      isFetching: false,
+      history: []
+    };
+
+    const HISTORY_STORAGE_KEY = 'nutriscan_recent_scans_v1';
+    const MAX_HISTORY_ITEMS = 12;
+
+    // --- DOM Elements ---
+    const els = {
+      toggleCameraBtn: document.getElementById('toggleCameraBtn'),
+      camBtnText: document.getElementById('camBtnText'),
+      camBtnIcon: document.getElementById('camBtnIcon'),
+      cameraPlaceholder: document.getElementById('cameraPlaceholder'),
+      viewfinderOverlay: document.getElementById('viewfinderOverlay'),
+      torchBtn: document.getElementById('torchBtn'),
+      torchIcon: document.getElementById('torchIcon'),
+      soundToggleBtn: document.getElementById('soundToggleBtn'),
+      soundOnIcon: document.getElementById('soundOnIcon'),
+      soundOffIcon: document.getElementById('soundOffIcon'),
+      manualForm: document.getElementById('manualForm'),
+      barcodeInput: document.getElementById('barcodeInput'),
+      clearInputBtn: document.getElementById('clearInputBtn'),
+      loadingSection: document.getElementById('loadingSection'),
+      loadingBarcodeLabel: document.getElementById('loadingBarcodeLabel'),
+      productSection: document.getElementById('productSection'),
+      toastBanner: document.getElementById('toastBanner'),
+      toastIcon: document.getElementById('toastIcon'),
+      toastMessage: document.getElementById('toastMessage'),
+      // Product details
+      prodImage: document.getElementById('prodImage'),
+      prodBrand: document.getElementById('prodBrand'),
+      prodQuantity: document.getElementById('prodQuantity'),
+      prodName: document.getElementById('prodName'),
+      prodBarcode: document.getElementById('prodBarcode'),
+      nutriScoreCard: document.getElementById('nutriScoreCard'),
+      nutriScoreBadge: document.getElementById('nutriScoreBadge'),
+      nutriScoreLabel: document.getElementById('nutriScoreLabel'),
+      novaCard: document.getElementById('novaCard'),
+      novaBadge: document.getElementById('novaBadge'),
+      novaLabel: document.getElementById('novaLabel'),
+      ecoScoreCard: document.getElementById('ecoScoreCard'),
+      ecoScoreBadge: document.getElementById('ecoScoreBadge'),
+      ecoScoreLabel: document.getElementById('ecoScoreLabel'),
+      nutritionList: document.getElementById('nutritionList'),
+      allergensContainer: document.getElementById('allergensContainer'),
+      ingredientsText: document.getElementById('ingredientsText'),
+      // History
+      historyList: document.getElementById('historyList'),
+      historyCount: document.getElementById('historyCount'),
+      clearHistoryBtn: document.getElementById('clearHistoryBtn')
+    };
+
+    // --- Initialization ---
+    document.addEventListener('DOMContentLoaded', () => {
+      loadHistory();
+      renderHistory();
+      bindEvents();
+    });
+
+    function bindEvents() {
+      // Camera Start/Stop Toggle
+      els.toggleCameraBtn.addEventListener('click', () => {
+        if (STATE.isScanning) {
+          stopScanner();
+        } else {
+          startScanner();
+        }
+      });
+
+      // Torch Toggle
+      els.torchBtn.addEventListener('click', toggleTorch);
+
+      // Sound Toggle
+      els.soundToggleBtn.addEventListener('click', () => {
+        STATE.soundEnabled = !STATE.soundEnabled;
+        els.soundOnIcon.classList.toggle('hidden', !STATE.soundEnabled);
+        els.soundOffIcon.classList.toggle('hidden', STATE.soundEnabled);
+        if (STATE.soundEnabled) playBeep();
+      });
+
+      // Manual Input Form
+      els.manualForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const code = els.barcodeInput.value.trim().replace(/\D/g, '');
+        if (!code) {
+          showToast('Please enter a valid numeric barcode.', 'warning');
+          return;
+        }
+        fetchProductData(code);
+      });
+
+      // Show/Hide Clear Input Button
+      els.barcodeInput.addEventListener('input', () => {
+        els.clearInputBtn.classList.toggle('hidden', els.barcodeInput.value.length === 0);
+      });
+
+      els.clearInputBtn.addEventListener('click', () => {
+        els.barcodeInput.value = '';
+        els.clearInputBtn.classList.add('hidden');
+        els.barcodeInput.focus();
+      });
+
+      // Sample Barcode Chips
+      document.querySelectorAll('.sample-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+          const barcode = chip.getAttribute('data-barcode');
+          els.barcodeInput.value = barcode;
+          els.clearInputBtn.classList.remove('hidden');
+          fetchProductData(barcode);
+        });
+      });
+
+      // Clear History
+      els.clearHistoryBtn.addEventListener('click', () => {
+        STATE.history = [];
+        saveHistory();
+        renderHistory();
+        showToast('Scan history cleared.', 'info');
+      });
+    }
+
+    // --- Barcode Scanner Controls (html5-qrcode) ---
+    async function startScanner() {
+      hideToast();
+
+      if (typeof Html5Qrcode === 'undefined') {
+        showToast('Barcode scanner library failed to load. Please check your internet connection.', 'error');
+        return;
+      }
+
+      try {
+        if (!STATE.html5QrCode) {
+          // Configure supported retail food barcode formats
+          const formatsToSupport = [
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E
+          ];
+          STATE.html5QrCode = new Html5Qrcode('reader', {
+            formatsToSupport: formatsToSupport,
+            verbose: false
+          });
+        }
+
+        // Update UI to starting state
+        els.toggleCameraBtn.disabled = true;
+        els.camBtnText.textContent = 'Starting Camera...';
+
+        const config = {
+          fps: 12,
+          qrbox: { width: 260, height: 150 },
+          aspectRatio: 1.333334
+        };
+
+        await STATE.html5QrCode.start(
+          { facingMode: 'environment' },
+          config,
+          onScanSuccess,
+          () => { /* Ignore per-frame non-matches */ }
+        );
+
+        STATE.isScanning = true;
+        STATE.isTorchOn = false;
+
+        // Update UI to active scanning state
+        els.cameraPlaceholder.classList.add('hidden');
+        els.viewfinderOverlay.classList.remove('hidden');
+        els.toggleCameraBtn.disabled = false;
+        els.toggleCameraBtn.classList.replace('bg-emerald-600', 'bg-rose-600');
+        els.toggleCameraBtn.classList.replace('hover:bg-emerald-700', 'hover:bg-rose-700');
+        els.camBtnText.textContent = 'Stop Camera';
+        els.camBtnIcon.innerHTML = `<path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /><path stroke-linecap="round" stroke-linejoin="round" d="M9 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />`;
+
+        // Check if device camera supports flashlight/torch
+        checkTorchSupport();
+
+      } catch (err) {
+        console.error('Camera start error:', err);
+        STATE.isScanning = false;
+        els.toggleCameraBtn.disabled = false;
+        els.camBtnText.textContent = 'Start Camera Scanner';
+        showToast('Unable to access rear camera. Please grant camera permissions or use manual barcode entry.', 'error');
+      }
+    }
+
+    async function stopScanner() {
+      if (!STATE.html5QrCode || !STATE.isScanning) return;
+
+      try {
+        // Turn off torch before stopping if active
+        if (STATE.isTorchOn) {
+          await STATE.html5QrCode.applyVideoConstraints({
+            advanced: [{ torch: false }]
+          }).catch(() => {});
+          STATE.isTorchOn = false;
+        }
+
+        await STATE.html5QrCode.stop();
+      } catch (err) {
+        console.warn('Error stopping scanner:', err);
+      } finally {
+        STATE.isScanning = false;
+        els.cameraPlaceholder.classList.remove('hidden');
+        els.viewfinderOverlay.classList.add('hidden');
+        els.torchBtn.classList.add('hidden');
+        els.torchBtn.classList.remove('bg-amber-400', 'text-slate-950');
+        els.torchBtn.classList.add('bg-slate-900/70', 'text-white');
+
+        els.toggleCameraBtn.classList.replace('bg-rose-600', 'bg-emerald-600');
+        els.toggleCameraBtn.classList.replace('hover:bg-rose-700', 'hover:bg-emerald-700');
+        els.camBtnText.textContent = 'Start Camera Scanner';
+        els.camBtnIcon.innerHTML = `<path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />`;
+      }
+    }
+
+    function checkTorchSupport() {
+      try {
+        const capabilities = STATE.html5QrCode.getRunningTrackCapabilities();
+        if (capabilities && capabilities.torch) {
+          els.torchBtn.classList.remove('hidden');
+        } else {
+          els.torchBtn.classList.add('hidden');
+        }
+      } catch (e) {
+        els.torchBtn.classList.add('hidden');
+      }
+    }
+
+    async function toggleTorch() {
+      if (!STATE.html5QrCode || !STATE.isScanning) return;
+
+      try {
+        STATE.isTorchOn = !STATE.isTorchOn;
+        await STATE.html5QrCode.applyVideoConstraints({
+          advanced: [{ torch: STATE.isTorchOn }]
+        });
+
+        if (STATE.isTorchOn) {
+          els.torchBtn.classList.remove('bg-slate-900/70', 'text-white');
+          els.torchBtn.classList.add('bg-amber-400', 'text-slate-950');
+        } else {
+          els.torchBtn.classList.add('bg-slate-900/70', 'text-white');
+          els.torchBtn.classList.remove('bg-amber-400', 'text-slate-950');
+        }
+      } catch (err) {
+        console.warn('Torch toggle failed:', err);
+        showToast('Flashlight is not supported on this camera lens.', 'warning');
+        els.torchBtn.classList.add('hidden');
+      }
+    }
+
+    // Callback when a barcode is successfully decoded by camera
+    function onScanSuccess(decodedText) {
+      if (STATE.isFetching) return;
+
+      // Provide immediate audio & haptic feedback
+      triggerScanFeedback();
+
+      // Stop scanner so user can view results without battery drain or duplicate scans
+      stopScanner();
+
+      // Populate input and fetch product
+      els.barcodeInput.value = decodedText;
+      els.clearInputBtn.classList.remove('hidden');
+      fetchProductData(decodedText);
+    }
+
+    // --- Audio & Haptic Feedback ---
+    function triggerScanFeedback() {
+      // Haptic vibration on supported mobile devices
+      if ('vibrate' in navigator) {
+        try {
+          navigator.vibrate(100);
+        } catch (e) {}
+      }
+
+      // Subtle Web Audio API beep
+      if (STATE.soundEnabled) {
+        playBeep();
+      }
+    }
+
+    function playBeep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(1046.5, ctx.currentTime); // C6 crisp scanner tone
+        gain.gain.setValueAtTime(0.12, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start();
+        osc.stop(ctx.currentTime + 0.14);
+      } catch (e) {
+        // Ignore audio context autoplay restrictions if triggered without gesture
+      }
+    }
+
+    // --- Open Food Facts API Integration ---
+    async function fetchProductData(barcode) {
+      if (STATE.isFetching) return;
+      STATE.isFetching = true;
+      hideToast();
+
+      // Show loading spinner
+      els.loadingBarcodeLabel.textContent = `Barcode: ${barcode}`;
+      els.loadingSection.classList.remove('hidden');
+      els.productSection.classList.add('hidden');
+
+      try {
+        const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json`;
+        const response = await fetch(url, {
+          headers: {
+            'Accept': 'application/json'
+          }
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP error ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        // Handle unknown product (status === 0 or missing product object)
+        if (data.status === 0 || !data.product) {
+          els.loadingSection.classList.add('hidden');
+          showToast(`Product not found for barcode ${barcode}. It may not be in the Open Food Facts database yet.`, 'warning');
+          return;
+        }
+
+        // Render product details & save to history
+        renderProduct(data.product, barcode);
+        addToHistory(data.product, barcode);
+
+        els.loadingSection.classList.add('hidden');
+        els.productSection.classList.remove('hidden');
+
+        // Smooth scroll to product card on smaller screens
+        els.productSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+      } catch (error) {
+        console.error('Open Food Facts fetch error:', error);
+        els.loadingSection.classList.add('hidden');
+        showToast('Network error while contacting Open Food Facts. Please check your connection and try again.', 'error');
+      } finally {
+        STATE.isFetching = false;
+      }
+    }
+
+    // --- Product Rendering ---
+    function renderProduct(product, barcode) {
+      // 1. Header Metadata
+      const name = product.product_name || product.product_name_en || product.generic_name || 'Unnamed Product';
+      const brand = product.brands ? product.brands.split(',')[0].trim() : 'Unknown Brand';
+      const quantity = product.quantity || '';
+      const imageUrl = product.image_front_url || product.image_url || 'https://placehold.co/200x200/f1f5f9/64748b?text=No+Image';
+
+      els.prodName.textContent = name;
+      els.prodBrand.textContent = brand;
+      els.prodBarcode.textContent = barcode;
+      els.prodImage.src = imageUrl;
+
+      if (quantity) {
+        els.prodQuantity.textContent = quantity;
+        els.prodQuantity.classList.remove('hidden');
+      } else {
+        els.prodQuantity.classList.add('hidden');
+      }
+
+      // 2. Scores (Nutri-Score, NOVA, Eco-Score)
+      renderNutriScore(product.nutriscore_grade);
+      renderNovaGroup(product.nova_group);
+      renderEcoScore(product.ecoscore_grade);
+
+      // 3. Nutrition Facts Table
+      renderNutritionFacts(product.nutriments || {}, product.nutrient_levels || {});
+
+      // 4. Allergens & Ingredients
+      renderAllergens(product.allergens_tags || [], product.allergens || '');
+      const ingredients = product.ingredients_text_en || product.ingredients_text || 'Ingredients information not available for this product.';
+      els.ingredientsText.textContent = ingredients;
+    }
+
+    function renderNutriScore(grade) {
+      const g = (grade || '').toLowerCase();
+      const styles = {
+        a: { bg: 'bg-emerald-50 border-emerald-200 text-emerald-900', label: 'Very Good' },
+        b: { bg: 'bg-lime-50 border-lime-200 text-lime-900', label: 'Good' },
+        c: { bg: 'bg-amber-50 border-amber-200 text-amber-900', label: 'Average' },
+        d: { bg: 'bg-orange-50 border-orange-200 text-orange-900', label: 'Poor' },
+        e: { bg: 'bg-rose-50 border-rose-200 text-rose-900', label: 'Unhealthy' }
+      };
+
+      const style = styles[g] || { bg: 'bg-slate-50 border-slate-200 text-slate-600', label: 'Not Rated' };
+      els.nutriScoreCard.className = `rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between ${style.bg}`;
+      els.nutriScoreBadge.textContent = ['a', 'b', 'c', 'd', 'e'].includes(g) ? g.toUpperCase() : '?';
+      els.nutriScoreLabel.textContent = style.label;
+    }
+
+    function renderNovaGroup(group) {
+      const n = parseInt(group, 10);
+      const styles = {
+        1: { bg: 'bg-emerald-50 border-emerald-200 text-emerald-900', label: 'Unprocessed' },
+        2: { bg: 'bg-lime-50 border-lime-200 text-lime-900', label: 'Culinary Ing.' },
+        3: { bg: 'bg-amber-50 border-amber-200 text-amber-900', label: 'Processed' },
+        4: { bg: 'bg-rose-50 border-rose-200 text-rose-900', label: 'Ultra-Processed' }
+      };
+
+      const style = styles[n] || { bg: 'bg-slate-50 border-slate-200 text-slate-600', label: 'Unknown' };
+      els.novaCard.className = `rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between ${style.bg}`;
+      els.novaBadge.textContent = [1, 2, 3, 4].includes(n) ? n : '?';
+      els.novaLabel.textContent = style.label;
+    }
+
+    function renderEcoScore(grade) {
+      const g = (grade || '').toLowerCase();
+      const styles = {
+        a: { bg: 'bg-emerald-50 border-emerald-200 text-emerald-900', label: 'Very Low Impact' },
+        b: { bg: 'bg-lime-50 border-lime-200 text-lime-900', label: 'Low Impact' },
+        c: { bg: 'bg-amber-50 border-amber-200 text-amber-900', label: 'Moderate' },
+        d: { bg: 'bg-orange-50 border-orange-200 text-orange-900', label: 'High Impact' },
+        e: { bg: 'bg-rose-50 border-rose-200 text-rose-900', label: 'Very High' }
+      };
+
+      const style = styles[g] || { bg: 'bg-slate-50 border-slate-200 text-slate-600', label: 'Not Rated' };
+      els.ecoScoreCard.className = `rounded-2xl p-2.5 border text-center flex flex-col items-center justify-between ${style.bg}`;
+      els.ecoScoreBadge.textContent = ['a', 'b', 'c', 'd', 'e'].includes(g) ? g.toUpperCase() : '?';
+      els.ecoScoreLabel.textContent = style.label;
+    }
+
+    function renderNutritionFacts(nutriments, levels) {
+      const rows = [
+        {
+          label: 'Energy',
+          value: nutriments['energy-kcal_100g'],
+          unit: 'kcal',
+          levelKey: null,
+          bold: true
+        },
+        {
+          label: 'Fat',
+          value: nutriments['fat_100g'],
+          unit: 'g',
+          levelKey: 'fat',
+          bold: true
+        },
+        {
+          label: 'Saturated Fat',
+          value: nutriments['saturated-fat_100g'],
+          unit: 'g',
+          levelKey: 'saturated-fat',
+          indent: true
+        },
+        {
+          label: 'Carbohydrates',
+          value: nutriments['carbohydrates_100g'],
+          unit: 'g',
+          levelKey: null,
+          bold: true
+        },
+        {
+          label: 'Sugars',
+          value: nutriments['sugars_100g'],
+          unit: 'g',
+          levelKey: 'sugars',
+          indent: true
+        },
+        {
+          label: 'Fiber',
+          value: nutriments['fiber_100g'],
+          unit: 'g',
+          levelKey: null
+        },
+        {
+          label: 'Proteins',
+          value: nutriments['proteins_100g'],
+          unit: 'g',
+          levelKey: null,
+          bold: true
+        },
+        {
+          label: 'Salt',
+          value: nutriments['salt_100g'],
+          unit: 'g',
+          levelKey: 'salt',
+          bold: true
+        }
+      ];
+
+      els.nutritionList.innerHTML = rows.map(row => {
+        const hasVal = row.value !== undefined && row.value !== null && !isNaN(row.value);
+        const formattedVal = hasVal ? `${Number(row.value).toFixed(row.unit === 'kcal' ? 0 : 1)} ${row.unit}` : '—';
+        const level = row.levelKey ? levels[row.levelKey] : null;
+
+        let trafficDot = '';
+        if (level === 'low') {
+          trafficDot = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Low</span>`;
+        } else if (level === 'moderate') {
+          trafficDot = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>Mod</span>`;
+        } else if (level === 'high') {
+          trafficDot = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200"><span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>High</span>`;
+        }
+
+        return `
+          <div class="py-2.5 flex items-center justify-between text-sm ${row.indent ? 'pl-4 text-slate-600' : 'text-slate-800'}">
+            <span class="${row.bold ? 'font-semibold' : 'font-normal'}">${row.label}</span>
+            <div class="flex items-center gap-2.5">
+              ${trafficDot}
+              <span class="font-mono text-xs sm:text-sm font-semibold text-slate-900 w-16 text-right">${formattedVal}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderAllergens(allergensTags, allergensRaw) {
+      let cleanAllergens = [];
+
+      if (Array.isArray(allergensTags) && allergensTags.length > 0) {
+        cleanAllergens = allergensTags.map(tag => {
+          // Strip language prefix like "en:milk" -> "Milk"
+          const cleaned = tag.replace(/^[a-z]{2}:/i, '').replace(/-/g, ' ');
+          return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+        });
+      } else if (allergensRaw) {
+        cleanAllergens = allergensRaw.split(',').map(s => s.trim()).filter(Boolean);
+      }
+
+      // Deduplicate
+      cleanAllergens = [...new Set(cleanAllergens)];
+
+      if (cleanAllergens.length === 0) {
+        els.allergensContainer.innerHTML = `<span class="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg">No specific allergens flagged</span>`;
+        return;
+      }
+
+      els.allergensContainer.innerHTML = cleanAllergens.map(allergen => `
+        <span class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200/90 text-xs font-semibold">
+          ${escapeHtml(allergen)}
+        </span>
+      `).join('');
+    }
+
+    // --- Recent Scan History (localStorage) ---
+    function loadHistory() {
+      try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        STATE.history = raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        STATE.history = [];
+      }
+    }
+
+    function saveHistory() {
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(STATE.history));
+      } catch (e) {
+        console.warn('Could not save history to localStorage:', e);
+      }
+    }
+
+    function addToHistory(product, barcode) {
+      const entry = {
+        barcode,
+        name: product.product_name || product.product_name_en || 'Unnamed Product',
+        brand: product.brands ? product.brands.split(',')[0].trim() : 'Unknown Brand',
+        image: product.image_front_small_url || product.image_front_url || 'https://placehold.co/100x100/f1f5f9/64748b?text=Food',
+        nutriscore: (product.nutriscore_grade || '').toUpperCase(),
+        timestamp: Date.now()
+      };
+
+      // Remove existing duplicate barcode if present
+      STATE.history = STATE.history.filter(item => item.barcode !== barcode);
+      // Prepend newest
+      STATE.history.unshift(entry);
+      // Trim to max items
+      if (STATE.history.length > MAX_HISTORY_ITEMS) {
+        STATE.history = STATE.history.slice(0, MAX_HISTORY_ITEMS);
+      }
+
+      saveHistory();
+      renderHistory();
+    }
+
+    function renderHistory() {
+      els.historyCount.textContent = STATE.history.length;
+
+      if (STATE.history.length === 0) {
+        els.clearHistoryBtn.classList.add('hidden');
+        els.historyList.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Your scanned products will appear here.</p>`;
+        return;
+      }
+
+      els.clearHistoryBtn.classList.remove('hidden');
+
+      const gradeColors = {
+        A: 'bg-emerald-100 text-emerald-800',
+        B: 'bg-lime-100 text-lime-800',
+        C: 'bg-amber-100 text-amber-800',
+        D: 'bg-orange-100 text-orange-800',
+        E: 'bg-rose-100 text-rose-800'
+      };
+
+      els.historyList.innerHTML = STATE.history.map(item => {
+        const badgeClass = gradeColors[item.nutriscore] || 'bg-slate-100 text-slate-600';
+        const gradeText = ['A', 'B', 'C', 'D', 'E'].includes(item.nutriscore) ? `Nutri ${item.nutriscore}` : '—';
+
+        return `
+          <button type="button" onclick="selectHistoryItem('${escapeHtml(item.barcode)}')"
+            class="w-full flex items-center gap-3 p-2.5 rounded-2xl hover:bg-slate-50 active:bg-slate-100 border border-slate-100 transition text-left">
+            <img src="${escapeHtml(item.image)}" alt=""
+              onerror="this.onerror=null; this.src='https://placehold.co/100x100/f1f5f9/64748b?text=Food';"
+              class="w-11 h-11 rounded-xl object-contain bg-slate-100 p-1 shrink-0 border border-slate-200/60" />
+            <div class="flex-1 min-w-0">
+              <p class="text-xs sm:text-sm font-semibold text-slate-900 truncate">${escapeHtml(item.name)}</p>
+              <p class="text-[11px] text-slate-500 truncate">${escapeHtml(item.brand)} • <span class="font-mono">${escapeHtml(item.barcode)}</span></p>
+            </div>
+            <span class="px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 ${badgeClass}">
+              ${gradeText}
+            </span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    // Exposed globally for history list onclick
+    window.selectHistoryItem = function(barcode) {
+      els.barcodeInput.value = barcode;
+      els.clearInputBtn.classList.remove('hidden');
+      fetchProductData(barcode);
+    };
+
+    // --- Toast Notification Helper (Replaces alert()) ---
+    let toastTimeout = null;
+    function showToast(message, type = 'info') {
+      if (toastTimeout) clearTimeout(toastTimeout);
+
+      const themes = {
+        error: {
+          classes: 'bg-rose-50 text-rose-900 border-rose-200',
+          icon: `<svg class="w-5 h-5 text-rose-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>`
+        },
+        warning: {
+          classes: 'bg-amber-50 text-amber-900 border-amber-200',
+          icon: `<svg class="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>`
+        },
+        info: {
+          classes: 'bg-emerald-50 text-emerald-900 border-emerald-200',
+          icon: `<svg class="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>`
+        }
+      };
+
+      const theme = themes[type] || themes.info;
+      els.toastBanner.className = `transform transition-all duration-300 rounded-2xl p-3.5 text-sm font-medium flex items-start gap-3 shadow-sm border ${theme.classes}`;
+      els.toastIcon.innerHTML = theme.icon;
+      els.toastMessage.textContent = message;
+      els.toastBanner.classList.remove('hidden');
+
+      toastTimeout = setTimeout(hideToast, 6000);
+    }
+
+    window.hideToast = function() {
+      els.toastBanner.classList.add('hidden');
+    };
+
+    // --- Security Utility ---
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+  </script>
+</body>
+</html>
